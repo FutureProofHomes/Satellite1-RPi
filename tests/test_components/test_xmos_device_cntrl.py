@@ -71,6 +71,12 @@ def test_open_close_sets_spi_and_config():
     assert dev._spi is None
 
 
+def test_config_rejects_unknown_protocol_version():
+    mod, _ = load_module_with_stubbed_spidev()
+    with pytest.raises(ValueError, match="protocol_version"):
+        mod.DeviceCntrlConfig(protocol_version=0x12)
+
+
 def test_payload_slice_bug_is_fixed():
     mod, spidev_stub = load_module_with_stubbed_spidev()
     dev = mod.XMOSDeviceCntrl()
@@ -148,6 +154,69 @@ def test_read_command_second_phase_returns_payload():
         0xF0, 0x58 | mod.CntrlProto.CMD_READ_BIT, None, read_payload_len=len(payload)
     )
     assert ok and data == payload
+    dev.close()
+
+
+def test_read_command_decodes_protocol_0x11_status_and_payload():
+    mod, _ = load_module_with_stubbed_spidev()
+    dev = mod.XMOSDeviceCntrl(
+        mod.DeviceCntrlConfig(protocol_version=mod.CONTROL_VERSION_0_11)
+    )
+    dev.open()
+    dev._spi.queue([0x02, 0x00, 0x00])
+
+    payload = b"\xde\xad\xbe\xef\x01"
+    dev._spi.queue([mod.CntrlProto.RET_PAYLOAD_AVAILABLE, 0x00] + list(payload))
+
+    ok, data = dev.transfer(
+        0xF0, 0x58 | mod.CntrlProto.CMD_READ_BIT, None, read_payload_len=len(payload)
+    )
+
+    assert ok and data == payload
+    assert len(dev._spi.last_tx) == len(payload) + 2
+    dev.close()
+
+
+def test_read_command_fails_on_protocol_0x11_command_status_error():
+    mod, _ = load_module_with_stubbed_spidev()
+    dev = mod.XMOSDeviceCntrl(
+        mod.DeviceCntrlConfig(protocol_version=mod.CONTROL_VERSION_0_11)
+    )
+    dev.open()
+    dev._spi.queue(
+        [0x02, 0x00, 0x00],
+        [mod.CntrlProto.RET_PAYLOAD_AVAILABLE, 0x05, 0xAA, 0xBB],
+    )
+
+    ok, data = dev.transfer(
+        0xF0, 0x58 | mod.CntrlProto.CMD_READ_BIT, None, read_payload_len=2
+    )
+
+    assert ok is False
+    assert data is None
+    dev.close()
+
+
+def test_get_mic_input_settings_decodes_protocol_0x11_status_prefixed_payload():
+    mod, _ = load_module_with_stubbed_spidev()
+    dev = mod.XMOSDeviceCntrl(
+        mod.DeviceCntrlConfig(protocol_version=mod.CONTROL_VERSION_0_11)
+    )
+    dev.open()
+    payload = struct.pack("<2i2B6B", 3, 4, 1, 1, 0, 1, 2, 3, 4, 5)
+    dev._spi.queue(
+        [0x02, 0x00, 0x00],
+        [mod.CntrlProto.RET_PAYLOAD_AVAILABLE, 0x00] + list(payload),
+    )
+
+    settings = dev.get_mic_input_settings()
+
+    assert settings.mic_gain == 3
+    assert settings.ref_gain == 4
+    assert settings.ref_source_mode == 1
+    assert settings.mic_source_mode == 1
+    assert settings.ref_input_channel_map == (0, 1)
+    assert settings.mic_input_channel_map == (2, 3, 4, 5)
     dev.close()
 
 
@@ -292,6 +361,14 @@ def test_encode_mic_output_partial_contains_expected_mask_and_padding():
     assert payload[14:16] == b"\x00\x00"
 
 
+def test_encode_mic_output_partial_allows_virtual_sync_upsample_channel():
+    mod, _ = load_module_with_stubbed_spidev()
+    payload = mod.XMOSDeviceCntrl.encode_mic_output_partial(
+        upsample_channel_map=(255, 4, 5, 255, 6, 7),
+    )
+    assert payload[7:13] == bytes([255, 4, 5, 255, 6, 7])
+
+
 def test_encode_mic_output_partial_sets_overwrite_field():
     mod, _ = load_module_with_stubbed_spidev()
     payload = mod.XMOSDeviceCntrl.encode_mic_output_partial(
@@ -347,6 +424,12 @@ def test_encode_mic_output_partial_rejects_invalid_channel_index():
     mod, _ = load_module_with_stubbed_spidev()
     with pytest.raises(ValueError, match="channel index"):
         mod.XMOSDeviceCntrl.encode_mic_output_partial(i2s_channel_map=(0, 8))
+    with pytest.raises(ValueError, match="channel index"):
+        mod.XMOSDeviceCntrl.encode_mic_output_partial(i2s_channel_map=(0, 255))
+    with pytest.raises(ValueError, match="channel index"):
+        mod.XMOSDeviceCntrl.encode_mic_output_partial(
+            upsample_channel_map=(0, 1, 2, 3, 4, 8)
+        )
 
 
 def test_encode_mic_output_partial_requires_field():

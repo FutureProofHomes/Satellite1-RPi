@@ -16,6 +16,9 @@ except Exception:  # pragma: no cover (tests will stub this)
 log = logging.getLogger("XMOSDeviceCntrl")
 
 MAX_SPI_TRANSFER_LEN = 256
+CONTROL_SUCCESS = 0
+CONTROL_VERSION_0_10 = 0x10
+CONTROL_VERSION_0_11 = 0x11
 
 
 @dataclass(frozen=True)
@@ -26,6 +29,11 @@ class DeviceCntrlConfig:
     mode: int = 3
     bits_per_word: int = 8
     status_reg_len: int = 4
+    protocol_version: int = CONTROL_VERSION_0_10
+
+    def __post_init__(self) -> None:
+        if self.protocol_version not in {CONTROL_VERSION_0_10, CONTROL_VERSION_0_11}:
+            raise ValueError("protocol_version must be 0x10 or 0x11")
 
 
 class CntrlProto:
@@ -82,9 +90,11 @@ class AUDIO_PIPELINE_CONTROL:
     CMD_GET_MIC_INPUT_DEBUG_STATS = 5 | CntrlProto.CMD_READ_BIT
     CMD_GET_MIC_INPUT_PACKAGED_SNAPSHOT = 6 | CntrlProto.CMD_READ_BIT
     CMD_GET_SPK_INPUT_PACKAGED_SNAPSHOT = 7 | CntrlProto.CMD_READ_BIT
+    CMD_GET_MIC_OUTPUT_PACKAGED_SNAPSHOT = 8 | CntrlProto.CMD_READ_BIT
 
     MIC_OUTPUT_I2S_CHANNEL_COUNT = 2
     MIC_OUTPUT_PACKED_CHANNEL_COUNT = 6
+    MIC_OUTPUT_VIRTUAL_SYNC_CHANNEL = 255
 
     MIC_OUTPUT_FIELD_PACK_ENABLE = 1 << 2
     MIC_OUTPUT_FIELD_I2S_CHANNEL_MAP = 1 << 3
@@ -156,6 +166,26 @@ class MicInputPackagedSnapshot:
     mapped_mic_samples: tuple[tuple[int, int, int, int], ...]
 
 
+@dataclass(frozen=True)
+class SpkInputPackagedSnapshot:
+    magic: int
+    guard_a: int
+    guard_b: int
+    frame_counter: int
+    sample_count: int
+    packaged_lane_samples: tuple[tuple[int, int, int, int], ...]
+
+
+@dataclass(frozen=True)
+class MicOutputPackagedSnapshot:
+    magic: int
+    guard_a: int
+    guard_b: int
+    frame_counter: int
+    sample_count: int
+    packaged_lane_samples: tuple[tuple[int, int, int, int], ...]
+
+
 class SPI_ECHO_SERVICER:
     CMD_SET = DeviceCntrlCMD(37, 10, 128)
     CMD_GET = DeviceCntrlCMD(37, 11 | CntrlProto.CMD_READ_BIT, 128)
@@ -181,6 +211,7 @@ class XMOSDeviceCntrl:
         self.mode = self.cfg.mode
         self.bits_per_word = self.cfg.bits_per_word
         self.status_reg_len = self.cfg.status_reg_len
+        self.protocol_version = self.cfg.protocol_version
 
         self._spi = None
         self.dc_status_register_ = bytearray(self.status_reg_len)
@@ -269,6 +300,7 @@ class XMOSDeviceCntrl:
             "mode": self.mode,
             "bits": self.bits_per_word,
             "reg_len": self.status_reg_len,
+            "protocol_version": f"0x{self.protocol_version:02x}",
         }
 
     def send_cmd(
@@ -283,12 +315,28 @@ class XMOSDeviceCntrl:
         return channel_index
 
     @staticmethod
+    def _validate_upsample_channel_index(channel_index: int) -> int:
+        if channel_index == AUDIO_PIPELINE_CONTROL.MIC_OUTPUT_VIRTUAL_SYNC_CHANNEL:
+            return channel_index
+        return XMOSDeviceCntrl._validate_channel_index(channel_index)
+
+    @staticmethod
     def _validate_channel_map(
         name: str, values: Sequence[int], expected_len: int
     ) -> tuple[int, ...]:
         if len(values) != expected_len:
             raise ValueError(f"{name} must contain {expected_len} values")
         return tuple(XMOSDeviceCntrl._validate_channel_index(value) for value in values)
+
+    @staticmethod
+    def _validate_upsample_channel_map(
+        name: str, values: Sequence[int], expected_len: int
+    ) -> tuple[int, ...]:
+        if len(values) != expected_len:
+            raise ValueError(f"{name} must contain {expected_len} values")
+        return tuple(
+            XMOSDeviceCntrl._validate_upsample_channel_index(value) for value in values
+        )
 
     @staticmethod
     def _validate_bool_u8(name: str, value: bool | int) -> int:
@@ -391,6 +439,50 @@ class XMOSDeviceCntrl:
         )
 
     @staticmethod
+    def decode_spk_input_packaged_snapshot(data: bytes) -> SpkInputPackagedSnapshot:
+        if len(data) != 116:
+            raise ValueError(
+                f"expected 116 bytes for speaker input packaged snapshot, got {len(data)}"
+            )
+        magic, guard_a, guard_b, frame_counter, sample_count = struct.unpack_from(
+            "<5I", data, 0
+        )
+        lanes = struct.unpack_from("<24i", data, 20)
+        packaged_lane_samples = tuple(
+            tuple(lanes[i * 4 : (i + 1) * 4]) for i in range(6)
+        )
+        return SpkInputPackagedSnapshot(
+            magic=magic,
+            guard_a=guard_a,
+            guard_b=guard_b,
+            frame_counter=frame_counter,
+            sample_count=sample_count,
+            packaged_lane_samples=packaged_lane_samples,
+        )
+
+    @staticmethod
+    def decode_mic_output_packaged_snapshot(data: bytes) -> MicOutputPackagedSnapshot:
+        if len(data) != 116:
+            raise ValueError(
+                f"expected 116 bytes for mic output packaged snapshot, got {len(data)}"
+            )
+        magic, guard_a, guard_b, frame_counter, sample_count = struct.unpack_from(
+            "<5I", data, 0
+        )
+        lanes = struct.unpack_from("<24i", data, 20)
+        packaged_lane_samples = tuple(
+            tuple(lanes[i * 4 : (i + 1) * 4]) for i in range(6)
+        )
+        return MicOutputPackagedSnapshot(
+            magic=magic,
+            guard_a=guard_a,
+            guard_b=guard_b,
+            frame_counter=frame_counter,
+            sample_count=sample_count,
+            packaged_lane_samples=packaged_lane_samples,
+        )
+
+    @staticmethod
     def _validate_mode(name: str, value: int, allowed: set[int]) -> int:
         if value not in allowed:
             choices = ", ".join(str(v) for v in sorted(allowed))
@@ -428,7 +520,7 @@ class XMOSDeviceCntrl:
 
         if upsample_channel_map is not None:
             field_mask |= AUDIO_PIPELINE_CONTROL.MIC_OUTPUT_FIELD_PACKED_CHANNEL_MAP
-            validated = XMOSDeviceCntrl._validate_channel_map(
+            validated = XMOSDeviceCntrl._validate_upsample_channel_map(
                 "upsample_channel_map",
                 upsample_channel_map,
                 AUDIO_PIPELINE_CONTROL.MIC_OUTPUT_PACKED_CHANNEL_COUNT,
@@ -694,6 +786,28 @@ class XMOSDeviceCntrl:
             raise RuntimeError("Failed to read mic input packaged snapshot")
         return self.decode_mic_input_packaged_snapshot(data)
 
+    def get_spk_input_packaged_snapshot(self) -> SpkInputPackagedSnapshot:
+        ok, data = self.transfer(
+            AUDIO_PIPELINE_CONTROL.MIC_INPUT_SETTINGS_RES_ID,
+            AUDIO_PIPELINE_CONTROL.CMD_GET_SPK_INPUT_PACKAGED_SNAPSHOT,
+            None,
+            116,
+        )
+        if not ok or data is None:
+            raise RuntimeError("Failed to read speaker input packaged snapshot")
+        return self.decode_spk_input_packaged_snapshot(data)
+
+    def get_mic_output_packaged_snapshot(self) -> MicOutputPackagedSnapshot:
+        ok, data = self.transfer(
+            AUDIO_PIPELINE_CONTROL.MIC_OUTPUT_SETTINGS_RES_ID,
+            AUDIO_PIPELINE_CONTROL.CMD_GET_MIC_OUTPUT_PACKAGED_SNAPSHOT,
+            None,
+            116,
+        )
+        if not ok or data is None:
+            raise RuntimeError("Failed to read mic output packaged snapshot")
+        return self.decode_mic_output_packaged_snapshot(data)
+
     def set_mic_input_settings_partial(
         self,
         *,
@@ -727,11 +841,66 @@ class XMOSDeviceCntrl:
         If a previous read transaction was interrupted, the next read can otherwise
         consume an old payload frame and decode garbage.
         """
-        drain_len = max(3, read_payload_len + 1)
+        drain_len = max(3, self._read_response_len(read_payload_len))
         for _ in range(3):
             rx = self._xfer([0x00] * drain_len)
             if not rx or rx[0] != CntrlProto.RET_PAYLOAD_AVAILABLE:
                 break
+
+    def _read_request_payload_len(self, read_payload_len: int) -> int:
+        # Existing 0x10 servicers and 0x11 servicers both reserve one byte for
+        # command status in the requested read payload. The transport framing is
+        # where the protocols differ.
+        return read_payload_len + 1
+
+    def _read_response_len(self, read_payload_len: int) -> int:
+        return 1 + self._read_request_payload_len(read_payload_len)
+
+    def _decode_read_response(
+        self,
+        resource_id: int,
+        command: int,
+        rx2: Sequence[int],
+        read_payload_len: int,
+    ) -> tuple[bool, bytes | None] | None:
+        legacy_dfu_payload = (
+            resource_id == DFU_SERVICER.CMD_GET_VERSION.resource_id
+            and command == DFU_SERVICER.CMD_GET_VERSION.command_id
+            and rx2[0] == 0x00
+        )
+        legacy_audio_payload = rx2[0] == 0x00 and resource_id in {
+            AUDIO_PIPELINE_CONTROL.MIC_OUTPUT_SETTINGS_RES_ID,
+            AUDIO_PIPELINE_CONTROL.SPEAKER_SETTINGS_RES_ID,
+            AUDIO_PIPELINE_CONTROL.MIC_INPUT_SETTINGS_RES_ID,
+        }
+        if legacy_dfu_payload or legacy_audio_payload:
+            if len(rx2) < (1 + read_payload_len):
+                return None
+            data = bytes(rx2[1 : 1 + read_payload_len]) if read_payload_len > 0 else b""
+            return (True, data)
+
+        if rx2[0] != CntrlProto.RET_PAYLOAD_AVAILABLE:
+            return None
+
+        if self.protocol_version == CONTROL_VERSION_0_11:
+            if len(rx2) < (2 + read_payload_len):
+                return None
+            command_status = rx2[1]
+            if command_status != CONTROL_SUCCESS:
+                log.debug("read command failed with status 0x%02x", command_status)
+                return (False, None)
+            data_start = 2
+        else:
+            if len(rx2) < (1 + read_payload_len):
+                return None
+            data_start = 1
+
+        data = (
+            bytes(rx2[data_start : data_start + read_payload_len])
+            if read_payload_len > 0
+            else b""
+        )
+        return (True, data)
 
     def transfer(
         self,
@@ -755,9 +924,7 @@ class XMOSDeviceCntrl:
         write_payload = bytes(payload) if payload else b""
         write_payload_len = len(write_payload)
         if command & CntrlProto.CMD_READ_BIT:
-            req_payload_len = (
-                read_payload_len + 1
-            )  # request one more byte for the return status
+            req_payload_len = self._read_request_payload_len(read_payload_len)
             if self._may_have_stale_payload:
                 self._drain_pending_read_payloads(read_payload_len)
                 self._may_have_stale_payload = False
@@ -821,41 +988,22 @@ class XMOSDeviceCntrl:
             # If READ command, do second phase to fetch the payload
             for _ in range(10):
                 # send no-op command (0,0,0) for receiving the pending payload
-                write_read_len = max(3, req_payload_len)
+                write_read_len = max(3, self._read_response_len(read_payload_len))
                 rx2 = self._xfer([0x00] * (write_read_len))
                 # same ignored retry pattern?
                 if rx2[0] == CntrlProto.RET_IGNORED_IN_DEVICE:
                     sleep(0.1)
                     continue
 
-                payload_available = rx2[0] == CntrlProto.RET_PAYLOAD_AVAILABLE
-                legacy_dfu_payload = (
-                    resource_id == DFU_SERVICER.CMD_GET_VERSION.resource_id
-                    and command == DFU_SERVICER.CMD_GET_VERSION.command_id
-                    and rx2[0] == 0x00
+                decoded = self._decode_read_response(
+                    resource_id, command, rx2, read_payload_len
                 )
-                legacy_audio_payload = rx2[0] == 0x00 and resource_id in {
-                    AUDIO_PIPELINE_CONTROL.MIC_OUTPUT_SETTINGS_RES_ID,
-                    AUDIO_PIPELINE_CONTROL.SPEAKER_SETTINGS_RES_ID,
-                    AUDIO_PIPELINE_CONTROL.MIC_INPUT_SETTINGS_RES_ID,
-                }
-                if not (
-                    payload_available or legacy_dfu_payload or legacy_audio_payload
-                ):
+                if decoded is None:
                     sleep(0.05)
                     continue
 
-                if len(rx2) < (1 + read_payload_len):
-                    sleep(0.05)
-                    continue
-
-                data = (
-                    bytes(rx2[1 : 1 + read_payload_len])
-                    if read_payload_len > 0
-                    else b""
-                )
                 self._may_have_stale_payload = False
-                return (True, data)
+                return decoded
 
             self._may_have_stale_payload = True
             return (False, None)

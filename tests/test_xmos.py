@@ -13,6 +13,24 @@ def test_fw_from_bytes_parses():
     assert x._fw_from_bytes(bytes([1, 2, 3, 1, 5])) == "v1.2.3-alpha.5"
 
 
+def test_xmos_uses_protocol_version_from_config(tmp_path):
+    config = tmp_path / "satellite1.conf"
+    config.write_text("[xmos]\ncontrol_protocol_version = 0x10\n")
+
+    x = XMOS(config_path=config)
+
+    assert x._cntrl.protocol_version == 0x10
+
+
+def test_xmos_constructor_protocol_override_wins(tmp_path):
+    config = tmp_path / "satellite1.conf"
+    config.write_text("[xmos]\ncontrol_protocol_version = 0x10\n")
+
+    x = XMOS(config_path=config, control_protocol_version=0x11)
+
+    assert x._cntrl.protocol_version == 0x11
+
+
 def test_read_status_uses_cached_status_register_bytes():
     x = XMOS()
     x._cntrl = SimpleNamespace(

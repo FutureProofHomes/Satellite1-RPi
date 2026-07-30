@@ -1,7 +1,7 @@
 import random
 import time
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Callable, ClassVar, Literal
 
 try:
     import RPi.GPIO as GPIO  # type: ignore
@@ -10,6 +10,9 @@ except Exception:  # ImportError on macOS, etc.
 
 import logging
 
+from pydantic import BaseModel, Field
+
+from .config_load import load_from_toml
 from .components.xmos_device_cntrl import (
     DoaReading,
     MicInputDebugStats,
@@ -27,6 +30,12 @@ from .components.xmos_device_cntrl import (
 )
 
 log = logging.getLogger(__name__)
+
+
+class XMOSConfig(BaseModel):
+    CONF_GROUPS: ClassVar[tuple[str, ...]] = ("xmos",)
+
+    control_protocol_version: int = Field(0x11)
 
 
 def _func_name(code: int) -> str:
@@ -49,7 +58,18 @@ class XMOS:
     CNTRL_STATUS_LENGTH = 4
     STATUS_READY = 1
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        config_path: Path | None = None,
+        control_protocol_version: int | None = None,
+    ) -> None:
+        config = load_from_toml(XMOSConfig, config_path=config_path)
+        protocol_version = (
+            config.control_protocol_version
+            if control_protocol_version is None
+            else control_protocol_version
+        )
         cntrl_cfg = DeviceCntrlConfig(
             bus=0,
             dev=0,
@@ -57,6 +77,7 @@ class XMOS:
             mode=3,
             bits_per_word=8,
             status_reg_len=XMOS.CNTRL_STATUS_LENGTH,
+            protocol_version=protocol_version,
         )
 
         self._cntrl = XMOSDeviceCntrl(cntrl_cfg)
@@ -276,6 +297,12 @@ class XMOS:
 
     def get_mic_input_packaged_snapshot(self):
         return self._cntrl.get_mic_input_packaged_snapshot()
+
+    def get_spk_input_packaged_snapshot(self):
+        return self._cntrl.get_spk_input_packaged_snapshot()
+
+    def get_mic_output_packaged_snapshot(self):
+        return self._cntrl.get_mic_output_packaged_snapshot()
 
     def set_mic_input_gains(
         self, mic_gain: int | None = None, ref_gain: int | None = None

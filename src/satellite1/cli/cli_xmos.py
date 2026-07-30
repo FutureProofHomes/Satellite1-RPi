@@ -292,7 +292,7 @@ def _handle(args: argparse.Namespace) -> int:
     if board == "sq66" and args.cmd in guarded_cmds:
         raise SystemExit("XMOS reset/flashing controls are not available on sq66")
 
-    xmos = XMOS()
+    xmos = XMOS(config_path=getattr(args, "config", None))
 
     # Non-SPI commands
     if args.cmd == "enable-flashing":
@@ -565,6 +565,14 @@ def _handle(args: argparse.Namespace) -> int:
         print(xmos.get_mic_input_packaged_snapshot())
         return 0
 
+    if args.cmd == "get-spk-input-packaged-snapshot":
+        print(xmos.get_spk_input_packaged_snapshot())
+        return 0
+
+    if args.cmd == "get-mic-output-packaged-snapshot":
+        print(xmos.get_mic_output_packaged_snapshot())
+        return 0
+
     if args.cmd == "set-mic-input-gains":
         ok = xmos.set_mic_input_gains(
             mic_gain=args.mic_gain,
@@ -702,6 +710,16 @@ def attach_to_parser(parser: argparse.ArgumentParser) -> None:
     sp.add_parser(
         "get-mic-input-packaged-snapshot",
         help="Get packaged mic input snapshot",
+    )
+
+    sp.add_parser(
+        "get-spk-input-packaged-snapshot",
+        help="Get packaged speaker input snapshot",
+    )
+
+    sp.add_parser(
+        "get-mic-output-packaged-snapshot",
+        help="Get packaged mic output snapshot",
     )
 
     mig = sp.add_parser("set-mic-input-gains", help="Set mic-input gain fields")

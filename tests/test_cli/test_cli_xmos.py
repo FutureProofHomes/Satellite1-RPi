@@ -12,6 +12,9 @@ from satellite1.components.flashrom_wrapper import FlashromError
 @pytest.fixture(autouse=True)
 def stub_xmos(monkeypatch):
     class FakeXMOS:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
         def setup(self):
             return True
 
@@ -146,7 +149,8 @@ def test_check_spi_consistency_passes_when_values_stable(capsys):
 
 def test_check_spi_consistency_fails_when_firmware_changes(capsys, monkeypatch):
     class FakeXMOS:
-        def __init__(self):
+        def __init__(self, **kwargs):
+            del kwargs
             self._fw_calls = 0
 
         def setup(self):
@@ -172,6 +176,9 @@ def test_check_spi_consistency_fails_when_firmware_changes(capsys, monkeypatch):
 
 def test_read_status_handles_missing_payload(capsys, monkeypatch):
     class FakeXMOS:
+        def __init__(self, **kwargs):
+            del kwargs
+
         def setup(self):
             return True
 
@@ -240,6 +247,9 @@ def test_flash_firmware_warns_when_not_root(capsys, monkeypatch, tmp_path):
 
 def test_flash_firmware_permission_error_shows_sudo_hint(capsys, monkeypatch, tmp_path):
     class FakeXMOS:
+        def __init__(self, **kwargs):
+            del kwargs
+
         def flash_firmware(self, img: Path, verify: bool = False):
             del img, verify
             raise FlashromError(
@@ -376,6 +386,9 @@ def test_set_mic_pipeline_settings_mic_input_only(capsys, monkeypatch):
     calls = {}
 
     class FakeXMOS:
+        def __init__(self, **kwargs):
+            del kwargs
+
         def setup(self):
             return True
 
@@ -417,6 +430,9 @@ def test_set_mic_pipeline_settings_mic_output_only(capsys, monkeypatch):
     calls = {}
 
     class FakeXMOS:
+        def __init__(self, **kwargs):
+            del kwargs
+
         def setup(self):
             return True
 
@@ -501,6 +517,9 @@ def test_get_mic_input_debug_stats(capsys):
 
 def test_set_mic_output_returns_failure_code(capsys, monkeypatch):
     class FakeXMOS:
+        def __init__(self, **kwargs):
+            del kwargs
+
         def setup(self):
             return True
 
@@ -545,6 +564,9 @@ def test_set_mic_output_returns_failure_code(capsys, monkeypatch):
 
 def test_read_firmware_handles_missing_payload(capsys, monkeypatch):
     class FakeXMOS:
+        def __init__(self, **kwargs):
+            del kwargs
+
         def setup(self):
             return True
 
@@ -593,6 +615,9 @@ def test_set_mic_input_routing_pads_to_full_payload_when_firmware_uses_two_mics(
     calls = {}
 
     class FakeXMOS:
+        def __init__(self, **kwargs):
+            del kwargs
+
         def setup(self):
             return True
 
@@ -639,6 +664,9 @@ def test_set_mic_input_routing_pads_to_full_payload_when_firmware_uses_two_mics(
 
 def test_set_mic_input_routing_rejects_wrong_mic_count(capsys, monkeypatch):
     class FakeXMOS:
+        def __init__(self, **kwargs):
+            del kwargs
+
         def setup(self):
             return True
 
