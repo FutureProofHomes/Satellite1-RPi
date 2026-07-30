@@ -573,6 +573,14 @@ def _handle(args: argparse.Namespace) -> int:
         print(xmos.get_mic_output_packaged_snapshot())
         return 0
 
+    if args.cmd == "get-mic-input-pipeline-debug-counters":
+        print(xmos.get_mic_input_pipeline_debug_counters())
+        return 0
+
+    if args.cmd == "get-mic-output-pipeline-debug-counters":
+        print(xmos.get_mic_output_pipeline_debug_counters())
+        return 0
+
     if args.cmd == "set-mic-input-gains":
         ok = xmos.set_mic_input_gains(
             mic_gain=args.mic_gain,
@@ -720,6 +728,16 @@ def attach_to_parser(parser: argparse.ArgumentParser) -> None:
     sp.add_parser(
         "get-mic-output-packaged-snapshot",
         help="Get packaged mic output snapshot",
+    )
+
+    sp.add_parser(
+        "get-mic-input-pipeline-debug-counters",
+        help="Get tile1 mic pipeline debug counters",
+    )
+
+    sp.add_parser(
+        "get-mic-output-pipeline-debug-counters",
+        help="Get tile0 mic pipeline debug counters",
     )
 
     mig = sp.add_parser("set-mic-input-gains", help="Set mic-input gain fields")

@@ -304,6 +304,12 @@ class XMOS:
     def get_mic_output_packaged_snapshot(self):
         return self._cntrl.get_mic_output_packaged_snapshot()
 
+    def get_mic_input_pipeline_debug_counters(self):
+        return self._cntrl.get_mic_input_pipeline_debug_counters()
+
+    def get_mic_output_pipeline_debug_counters(self):
+        return self._cntrl.get_mic_output_pipeline_debug_counters()
+
     def set_mic_input_gains(
         self, mic_gain: int | None = None, ref_gain: int | None = None
     ) -> bool:

@@ -91,6 +91,7 @@ class AUDIO_PIPELINE_CONTROL:
     CMD_GET_MIC_INPUT_PACKAGED_SNAPSHOT = 6 | CntrlProto.CMD_READ_BIT
     CMD_GET_SPK_INPUT_PACKAGED_SNAPSHOT = 7 | CntrlProto.CMD_READ_BIT
     CMD_GET_MIC_OUTPUT_PACKAGED_SNAPSHOT = 8 | CntrlProto.CMD_READ_BIT
+    CMD_GET_PIPELINE_DEBUG_COUNTERS = 9 | CntrlProto.CMD_READ_BIT
 
     MIC_OUTPUT_I2S_CHANNEL_COUNT = 2
     MIC_OUTPUT_PACKED_CHANNEL_COUNT = 6
@@ -182,8 +183,26 @@ class MicOutputPackagedSnapshot:
     guard_a: int
     guard_b: int
     frame_counter: int
+    pack_extra_upsample_channels: int
+    i2s_channel_map: tuple[int, int]
+    upsample_channel_map: tuple[int, int, int, int, int, int]
     sample_count: int
     packaged_lane_samples: tuple[tuple[int, int, int, int], ...]
+
+
+@dataclass(frozen=True)
+class AudioPipelineDebugCounters:
+    magic: int
+    input_enter: int
+    input_return: int
+    output_enter: int
+    tx_before: int
+    tx_after: int
+    rx_len_before: int
+    rx_len_after: int
+    rx_data_after: int
+    output_after: int
+    last_rx_len: int
 
 
 class SPI_ECHO_SERVICER:
@@ -462,14 +481,18 @@ class XMOSDeviceCntrl:
 
     @staticmethod
     def decode_mic_output_packaged_snapshot(data: bytes) -> MicOutputPackagedSnapshot:
-        if len(data) != 116:
+        if len(data) != 128:
             raise ValueError(
-                f"expected 116 bytes for mic output packaged snapshot, got {len(data)}"
+                f"expected 128 bytes for mic output packaged snapshot, got {len(data)}"
             )
-        magic, guard_a, guard_b, frame_counter, sample_count = struct.unpack_from(
-            "<5I", data, 0
+        magic, guard_a, guard_b, frame_counter = struct.unpack_from(
+            "<4I", data, 0
         )
-        lanes = struct.unpack_from("<24i", data, 20)
+        pack_extra = data[16]
+        i2s_channel_map = struct.unpack_from("<2B", data, 17)
+        upsample_channel_map = struct.unpack_from("<6B", data, 19)
+        sample_count = struct.unpack_from("<I", data, 28)[0]
+        lanes = struct.unpack_from("<24i", data, 32)
         packaged_lane_samples = tuple(
             tuple(lanes[i * 4 : (i + 1) * 4]) for i in range(6)
         )
@@ -478,9 +501,22 @@ class XMOSDeviceCntrl:
             guard_a=guard_a,
             guard_b=guard_b,
             frame_counter=frame_counter,
+            pack_extra_upsample_channels=pack_extra,
+            i2s_channel_map=tuple(i2s_channel_map),
+            upsample_channel_map=tuple(upsample_channel_map),
             sample_count=sample_count,
             packaged_lane_samples=packaged_lane_samples,
         )
+
+    @staticmethod
+    def decode_audio_pipeline_debug_counters(
+        data: bytes,
+    ) -> AudioPipelineDebugCounters:
+        if len(data) != 44:
+            raise ValueError(
+                f"expected 44 bytes for audio pipeline debug counters, got {len(data)}"
+            )
+        return AudioPipelineDebugCounters(*struct.unpack("<11I", data))
 
     @staticmethod
     def _validate_mode(name: str, value: int, allowed: set[int]) -> int:
@@ -802,11 +838,33 @@ class XMOSDeviceCntrl:
             AUDIO_PIPELINE_CONTROL.MIC_OUTPUT_SETTINGS_RES_ID,
             AUDIO_PIPELINE_CONTROL.CMD_GET_MIC_OUTPUT_PACKAGED_SNAPSHOT,
             None,
-            116,
+            128,
         )
         if not ok or data is None:
             raise RuntimeError("Failed to read mic output packaged snapshot")
         return self.decode_mic_output_packaged_snapshot(data)
+
+    def get_mic_input_pipeline_debug_counters(self) -> AudioPipelineDebugCounters:
+        ok, data = self.transfer(
+            AUDIO_PIPELINE_CONTROL.MIC_INPUT_SETTINGS_RES_ID,
+            AUDIO_PIPELINE_CONTROL.CMD_GET_PIPELINE_DEBUG_COUNTERS,
+            None,
+            44,
+        )
+        if not ok or data is None:
+            raise RuntimeError("Failed to read mic input pipeline debug counters")
+        return self.decode_audio_pipeline_debug_counters(data)
+
+    def get_mic_output_pipeline_debug_counters(self) -> AudioPipelineDebugCounters:
+        ok, data = self.transfer(
+            AUDIO_PIPELINE_CONTROL.MIC_OUTPUT_SETTINGS_RES_ID,
+            AUDIO_PIPELINE_CONTROL.CMD_GET_PIPELINE_DEBUG_COUNTERS,
+            None,
+            44,
+        )
+        if not ok or data is None:
+            raise RuntimeError("Failed to read mic output pipeline debug counters")
+        return self.decode_audio_pipeline_debug_counters(data)
 
     def set_mic_input_settings_partial(
         self,
