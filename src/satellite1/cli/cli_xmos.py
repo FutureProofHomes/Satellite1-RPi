@@ -242,6 +242,50 @@ def _doa_reading_to_dict(reading) -> dict:
     }
 
 
+def _fixed_delay_aec_status_to_dict(status) -> dict:
+    return {
+        "magic": int(status.magic),
+        "capture_id": int(status.capture_id),
+        "base_frame_counter": int(status.base_frame_counter),
+        "total_bytes": int(status.total_bytes),
+        "frames_captured": int(status.frames_captured),
+        "chunk_count": int(status.chunk_count),
+        "selected_chunk": int(status.selected_chunk),
+        "state": int(status.state),
+        "reserved": int(status.reserved),
+    }
+
+
+def _capture_metadata_to_dict(capture, output: Path | None = None) -> dict:
+    metadata = _fixed_delay_aec_status_to_dict(capture.status)
+    metadata["bytes_read"] = len(capture.data)
+    metadata["chunks_read"] = len(capture.chunks)
+    if output is not None:
+        metadata["output"] = str(output)
+    return metadata
+
+
+def _wait_for_fixed_delay_aec_capture_done(
+    xmos: XMOS, timeout_s: float, poll_s: float
+) -> object:
+    if timeout_s < 0:
+        raise SystemExit("--timeout-s must be >= 0")
+    if poll_s <= 0:
+        raise SystemExit("--poll-s must be > 0")
+
+    deadline = time.monotonic() + timeout_s
+    status = xmos.get_fixed_delay_aec_capture_status()
+    while int(status.state) != 3:
+        if time.monotonic() >= deadline:
+            raise SystemExit(
+                "timed out waiting for fixed-delay AEC capture completion: "
+                f"state={status.state}"
+            )
+        time.sleep(poll_s)
+        status = xmos.get_fixed_delay_aec_capture_status()
+    return status
+
+
 def _stream_doa_samples(
     xmos: XMOS, mode: str, period_s: float, count: int | None
 ) -> int:
@@ -581,6 +625,34 @@ def _handle(args: argparse.Namespace) -> int:
         print(xmos.get_mic_output_pipeline_debug_counters())
         return 0
 
+    if args.cmd == "get-fixed-delay-stage-snapshot":
+        print(xmos.get_fixed_delay_stage_snapshot())
+        return 0
+
+    if args.cmd == "get-fixed-delay-aec-capture-status":
+        status = xmos.get_fixed_delay_aec_capture_status()
+        if args.json:
+            print(json.dumps(_fixed_delay_aec_status_to_dict(status)))
+        else:
+            print(status)
+        return 0
+
+    if args.cmd == "fixed-delay-aec-capture":
+        if not args.no_arm:
+            ok = xmos.arm_fixed_delay_aec_capture(args.request_id)
+            if not ok:
+                raise SystemExit("failed to arm fixed-delay AEC capture")
+        _wait_for_fixed_delay_aec_capture_done(xmos, args.timeout_s, args.poll_s)
+        capture = xmos.read_fixed_delay_aec_capture()
+        if args.output is not None:
+            args.output.write_bytes(capture.data)
+        metadata = _capture_metadata_to_dict(capture, args.output)
+        if args.json:
+            print(json.dumps(metadata))
+        else:
+            print(metadata)
+        return 0
+
     if args.cmd == "set-mic-input-gains":
         ok = xmos.set_mic_input_gains(
             mic_gain=args.mic_gain,
@@ -738,6 +810,60 @@ def attach_to_parser(parser: argparse.ArgumentParser) -> None:
     sp.add_parser(
         "get-mic-output-pipeline-debug-counters",
         help="Get tile0 mic pipeline debug counters",
+    )
+
+    sp.add_parser(
+        "get-fixed-delay-stage-snapshot",
+        help="Get fixed-delay stage snapshot",
+    )
+
+    aec_status = sp.add_parser(
+        "get-fixed-delay-aec-capture-status",
+        help="Get fixed-delay full AEC capture status",
+    )
+    aec_status.add_argument(
+        "--json",
+        action="store_true",
+        help="Print output as JSON",
+    )
+
+    aec = sp.add_parser(
+        "fixed-delay-aec-capture",
+        help="Arm/read fixed-delay full AEC capture",
+    )
+    aec.add_argument(
+        "--request-id",
+        type=int,
+        default=1,
+        help="Request id to send with the arm command (default: 1)",
+    )
+    aec.add_argument(
+        "--no-arm",
+        action="store_true",
+        help="Read an already-completed capture without sending arm first",
+    )
+    aec.add_argument(
+        "--timeout-s",
+        type=float,
+        default=2.0,
+        help="Seconds to wait for capture completion (default: 2.0)",
+    )
+    aec.add_argument(
+        "--poll-s",
+        type=float,
+        default=0.05,
+        help="Polling interval while waiting for capture completion (default: 0.05)",
+    )
+    aec.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional path for raw binary capture data",
+    )
+    aec.add_argument(
+        "--json",
+        action="store_true",
+        help="Print JSON metadata",
     )
 
     mig = sp.add_parser("set-mic-input-gains", help="Set mic-input gain fields")

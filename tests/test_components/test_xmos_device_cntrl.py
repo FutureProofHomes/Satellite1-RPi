@@ -393,6 +393,70 @@ def test_decode_mic_output_settings_round_trip_shape():
     assert settings.overwrite_ref_with_ic_ns_output == 1
 
 
+def test_decode_fixed_delay_aec_capture_status_and_chunk():
+    mod, _ = load_module_with_stubbed_spidev()
+    status_payload = struct.pack(
+        "<4I3H2B",
+        mod.AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_MAGIC,
+        7,
+        1234,
+        19200,
+        10,
+        86,
+        3,
+        3,
+        0,
+    )
+    status = mod.XMOSDeviceCntrl.decode_fixed_delay_aec_capture_status(status_payload)
+    assert status.capture_id == 7
+    assert status.total_bytes == 19200
+    assert status.chunk_count == 86
+    assert status.state == 3
+
+    chunk_payload = struct.pack(
+        "<IIHHBB224s2x",
+        mod.AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_MAGIC,
+        7,
+        3,
+        86,
+        4,
+        0,
+        b"abcd" + bytes(220),
+    )
+    chunk = mod.XMOSDeviceCntrl.decode_fixed_delay_aec_capture_chunk(chunk_payload)
+    assert chunk.capture_id == 7
+    assert chunk.chunk_index == 3
+    assert chunk.valid_bytes == 4
+    assert chunk.data[:4] == b"abcd"
+
+
+def test_fixed_delay_aec_capture_commands_use_mic_input_resource():
+    mod, _ = load_module_with_stubbed_spidev()
+    dev = mod.XMOSDeviceCntrl()
+    dev.open()
+
+    dev._spi.queue([0x02, 0x00, 0x00, 0])
+    assert dev.arm_fixed_delay_aec_capture(42)
+    assert dev._spi.last_tx[:3] == [
+        mod.AUDIO_PIPELINE_CONTROL.MIC_INPUT_SETTINGS_RES_ID,
+        mod.AUDIO_PIPELINE_CONTROL.CMD_ARM_FIXED_DELAY_AEC_CAPTURE,
+        8,
+    ]
+    assert bytes(dev._spi.last_tx[3:11]) == struct.pack(
+        "<II", mod.AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_MAGIC, 42
+    )
+
+    dev._spi.queue([0x02, 0x00, 0x00, 0])
+    assert dev.select_fixed_delay_aec_capture_chunk(5)
+    assert dev._spi.last_tx[:3] == [
+        mod.AUDIO_PIPELINE_CONTROL.MIC_INPUT_SETTINGS_RES_ID,
+        mod.AUDIO_PIPELINE_CONTROL.CMD_SELECT_FIXED_DELAY_AEC_CAPTURE_CHUNK,
+        4,
+    ]
+    assert bytes(dev._spi.last_tx[3:7]) == struct.pack("<HH", 5, 0)
+    dev.close()
+
+
 def test_set_mic_output_settings_partial_sends_new_resource_command():
     mod, _ = load_module_with_stubbed_spidev()
     dev = mod.XMOSDeviceCntrl()

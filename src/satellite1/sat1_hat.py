@@ -15,6 +15,8 @@ from pydantic import BaseModel, Field
 from .config_load import load_from_toml
 from .components.xmos_device_cntrl import (
     DoaReading,
+    FixedDelayAecCapture,
+    FixedDelayAecCaptureStatus,
     MicInputDebugStats,
     DFU_SERVICER,
     MAIN_SERVICER,
@@ -309,6 +311,21 @@ class XMOS:
 
     def get_mic_output_pipeline_debug_counters(self):
         return self._cntrl.get_mic_output_pipeline_debug_counters()
+
+    def get_fixed_delay_stage_snapshot(self):
+        return self._cntrl.get_fixed_delay_stage_snapshot()
+
+    def arm_fixed_delay_aec_capture(self, request_id: int) -> bool:
+        return self._cntrl.arm_fixed_delay_aec_capture(request_id)
+
+    def get_fixed_delay_aec_capture_status(self) -> FixedDelayAecCaptureStatus:
+        return self._cntrl.get_fixed_delay_aec_capture_status()
+
+    def get_fixed_delay_aec_capture_probe(self):
+        return self._cntrl.get_fixed_delay_aec_capture_probe()
+
+    def read_fixed_delay_aec_capture(self) -> FixedDelayAecCapture:
+        return self._cntrl.read_fixed_delay_aec_capture()
 
     def set_mic_input_gains(
         self, mic_gain: int | None = None, ref_gain: int | None = None

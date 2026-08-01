@@ -92,6 +92,27 @@ class AUDIO_PIPELINE_CONTROL:
     CMD_GET_SPK_INPUT_PACKAGED_SNAPSHOT = 7 | CntrlProto.CMD_READ_BIT
     CMD_GET_MIC_OUTPUT_PACKAGED_SNAPSHOT = 8 | CntrlProto.CMD_READ_BIT
     CMD_GET_PIPELINE_DEBUG_COUNTERS = 9 | CntrlProto.CMD_READ_BIT
+    CMD_GET_FIXED_DELAY_STAGE_SNAPSHOT = 10 | CntrlProto.CMD_READ_BIT
+    CMD_ARM_FIXED_DELAY_AEC_CAPTURE = 12
+    CMD_GET_FIXED_DELAY_AEC_CAPTURE_STATUS = 13 | CntrlProto.CMD_READ_BIT
+    CMD_SELECT_FIXED_DELAY_AEC_CAPTURE_CHUNK = 14
+    CMD_GET_FIXED_DELAY_AEC_CAPTURE_CHUNK = 16 | CntrlProto.CMD_READ_BIT
+    CMD_GET_FIXED_DELAY_AEC_CAPTURE_PROBE = 17 | CntrlProto.CMD_READ_BIT
+
+    FIXED_DELAY_AEC_CAPTURE_MAGIC = 0x41454343
+    FIXED_DELAY_AEC_CAPTURE_STATUS_LEN = 24
+    FIXED_DELAY_AEC_CAPTURE_CHUNK_LEN = 240
+    FIXED_DELAY_AEC_CAPTURE_PREFIX_SAMPLES = 8
+    FIXED_DELAY_AEC_CAPTURE_PROBE_LEN = 156
+    FIXED_DELAY_AEC_CAPTURE_TOTAL_BYTES = 19_200
+    FIXED_DELAY_AEC_CAPTURE_FRAMES = 10
+    FIXED_DELAY_AEC_CAPTURE_CHUNKS = 86
+    FIXED_DELAY_AEC_CAPTURE_CHUNK_DATA_BYTES = 224
+
+    FIXED_DELAY_AEC_CAPTURE_STATE_IDLE = 0
+    FIXED_DELAY_AEC_CAPTURE_STATE_ARMED = 1
+    FIXED_DELAY_AEC_CAPTURE_STATE_CAPTURING = 2
+    FIXED_DELAY_AEC_CAPTURE_STATE_DONE = 3
 
     MIC_OUTPUT_I2S_CHANNEL_COUNT = 2
     MIC_OUTPUT_PACKED_CHANNEL_COUNT = 6
@@ -203,6 +224,75 @@ class AudioPipelineDebugCounters:
     rx_data_after: int
     output_after: int
     last_rx_len: int
+
+
+@dataclass(frozen=True)
+class FixedDelayStageSnapshot:
+    magic: int
+    aec_frame_counter: int
+    ic_frame_counter: int
+    ns_frame_counter: int
+    agc_frame_counter: int
+    sample_count: int
+    aec_x_energy_recalc_bin: int
+    reserved: int
+    mic_input: tuple[tuple[int, int, int, int], tuple[int, int, int, int]]
+    ref_input: tuple[tuple[int, int, int, int], tuple[int, int, int, int]]
+    aec_output: tuple[tuple[int, int, int, int], tuple[int, int, int, int]]
+    ic_output: tuple[int, int, int, int]
+    ns_output: tuple[int, int, int, int]
+    agc_output: tuple[int, int, int, int]
+    vnr_pred_flag: int
+    aec_ref_power_mant: int
+    aec_ref_power_exp: int
+    aec_corr_factor_mant: int
+    aec_corr_factor_exp: int
+
+
+@dataclass(frozen=True)
+class FixedDelayAecCaptureStatus:
+    magic: int
+    capture_id: int
+    base_frame_counter: int
+    total_bytes: int
+    frames_captured: int
+    chunk_count: int
+    selected_chunk: int
+    state: int
+    reserved: int
+
+
+@dataclass(frozen=True)
+class FixedDelayAecCaptureChunk:
+    magic: int
+    capture_id: int
+    chunk_index: int
+    chunk_count: int
+    valid_bytes: int
+    data: bytes
+
+
+@dataclass(frozen=True)
+class FixedDelayAecCaptureProbe:
+    magic: int
+    marker: int
+    base_frame_counter: int
+    total_bytes: int
+    selected_chunk: int
+    chunk_count: int
+    frames_captured: int
+    prefix_sample_count: int
+    prefix_frame_index: int
+    prefix_sample_index: int
+    mic_input: tuple[tuple[int, ...], tuple[int, ...]]
+    ref_input: tuple[tuple[int, ...], tuple[int, ...]]
+
+
+@dataclass(frozen=True)
+class FixedDelayAecCapture:
+    status: FixedDelayAecCaptureStatus
+    data: bytes
+    chunks: tuple[FixedDelayAecCaptureChunk, ...]
 
 
 class SPI_ECHO_SERVICER:
@@ -485,9 +575,7 @@ class XMOSDeviceCntrl:
             raise ValueError(
                 f"expected 128 bytes for mic output packaged snapshot, got {len(data)}"
             )
-        magic, guard_a, guard_b, frame_counter = struct.unpack_from(
-            "<4I", data, 0
-        )
+        magic, guard_a, guard_b, frame_counter = struct.unpack_from("<4I", data, 0)
         pack_extra = data[16]
         i2s_channel_map = struct.unpack_from("<2B", data, 17)
         upsample_channel_map = struct.unpack_from("<6B", data, 19)
@@ -517,6 +605,129 @@ class XMOSDeviceCntrl:
                 f"expected 44 bytes for audio pipeline debug counters, got {len(data)}"
             )
         return AudioPipelineDebugCounters(*struct.unpack("<11I", data))
+
+    @staticmethod
+    def decode_fixed_delay_stage_snapshot(data: bytes) -> FixedDelayStageSnapshot:
+        if len(data) != 196:
+            raise ValueError(
+                f"expected 196 bytes for fixed-delay stage snapshot, got {len(data)}"
+            )
+        header = struct.unpack_from("<8I", data, 0)
+        mic = struct.unpack_from("<8i", data, 32)
+        ref = struct.unpack_from("<8i", data, 64)
+        aec = struct.unpack_from("<8i", data, 96)
+        ic = struct.unpack_from("<4i", data, 128)
+        ns = struct.unpack_from("<4i", data, 144)
+        agc = struct.unpack_from("<4i", data, 160)
+        tail = struct.unpack_from("<5i", data, 176)
+        return FixedDelayStageSnapshot(
+            magic=header[0],
+            aec_frame_counter=header[1],
+            ic_frame_counter=header[2],
+            ns_frame_counter=header[3],
+            agc_frame_counter=header[4],
+            sample_count=header[5],
+            aec_x_energy_recalc_bin=header[6],
+            reserved=header[7],
+            mic_input=(tuple(mic[:4]), tuple(mic[4:8])),
+            ref_input=(tuple(ref[:4]), tuple(ref[4:8])),
+            aec_output=(tuple(aec[:4]), tuple(aec[4:8])),
+            ic_output=tuple(ic),
+            ns_output=tuple(ns),
+            agc_output=tuple(agc),
+            vnr_pred_flag=tail[0],
+            aec_ref_power_mant=tail[1],
+            aec_ref_power_exp=tail[2],
+            aec_corr_factor_mant=tail[3],
+            aec_corr_factor_exp=tail[4],
+        )
+
+    @staticmethod
+    def decode_fixed_delay_aec_capture_status(
+        data: bytes,
+    ) -> FixedDelayAecCaptureStatus:
+        if len(data) != AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_STATUS_LEN:
+            raise ValueError(
+                f"expected 24 bytes for fixed-delay AEC capture status, got {len(data)}"
+            )
+        unpacked = struct.unpack_from("<4I3H2B", data, 0)
+        return FixedDelayAecCaptureStatus(*unpacked)
+
+    @staticmethod
+    def decode_fixed_delay_aec_capture_chunk(
+        data: bytes,
+    ) -> FixedDelayAecCaptureChunk:
+        if len(data) != AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_CHUNK_LEN:
+            raise ValueError(
+                "expected "
+                f"{AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_CHUNK_LEN} "
+                f"bytes for fixed-delay AEC capture chunk, got {len(data)}"
+            )
+        magic, capture_id, chunk_index, chunk_count, valid_bytes, _reserved = struct.unpack_from(
+            "<IIHHBB", data, 0
+        )
+        chunk_data = bytes(
+            data[
+                14 : 14
+                + AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_CHUNK_DATA_BYTES
+            ]
+        )
+        return FixedDelayAecCaptureChunk(
+            magic=magic,
+            capture_id=capture_id,
+            chunk_index=chunk_index,
+            chunk_count=chunk_count,
+            valid_bytes=valid_bytes,
+            data=chunk_data,
+        )
+
+    @staticmethod
+    def decode_fixed_delay_aec_capture_probe(
+        data: bytes,
+    ) -> FixedDelayAecCaptureProbe:
+        if len(data) != AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_PROBE_LEN:
+            raise ValueError(
+                "expected "
+                f"{AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_PROBE_LEN} "
+                f"bytes for fixed-delay AEC capture probe, got {len(data)}"
+            )
+        (
+            magic,
+            marker,
+            base_frame_counter,
+            total_bytes,
+            selected_chunk,
+            chunk_count,
+            frames_captured,
+            prefix_sample_count,
+            prefix_frame_index,
+            prefix_sample_index,
+        ) = struct.unpack_from("<IIIIHHHHHH", data, 0)
+        offset = struct.calcsize("<IIIIHHHHHH")
+        sample_count = AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_PREFIX_SAMPLES
+        mic_values = struct.unpack_from(f"<{2 * sample_count}i", data, offset)
+        offset += 2 * sample_count * 4
+        ref_values = struct.unpack_from(f"<{2 * sample_count}i", data, offset)
+        return FixedDelayAecCaptureProbe(
+            magic=magic,
+            marker=marker,
+            base_frame_counter=base_frame_counter,
+            total_bytes=total_bytes,
+            selected_chunk=selected_chunk,
+            chunk_count=chunk_count,
+            frames_captured=frames_captured,
+            prefix_sample_count=prefix_sample_count,
+            prefix_frame_index=prefix_frame_index,
+            prefix_sample_index=prefix_sample_index,
+            mic_input=(
+                tuple(int(v) for v in mic_values[:sample_count]),
+                tuple(int(v) for v in mic_values[sample_count:]),
+            ),
+            ref_input=(
+                tuple(int(v) for v in ref_values[:sample_count]),
+                tuple(int(v) for v in ref_values[sample_count:]),
+            ),
+        )
 
     @staticmethod
     def _validate_mode(name: str, value: int, allowed: set[int]) -> int:
@@ -865,6 +1076,142 @@ class XMOSDeviceCntrl:
         if not ok or data is None:
             raise RuntimeError("Failed to read mic output pipeline debug counters")
         return self.decode_audio_pipeline_debug_counters(data)
+
+    def get_fixed_delay_stage_snapshot(self) -> FixedDelayStageSnapshot:
+        ok, data = self.transfer(
+            AUDIO_PIPELINE_CONTROL.MIC_OUTPUT_SETTINGS_RES_ID,
+            AUDIO_PIPELINE_CONTROL.CMD_GET_FIXED_DELAY_STAGE_SNAPSHOT,
+            None,
+            196,
+        )
+        if not ok or data is None:
+            raise RuntimeError("Failed to read fixed-delay stage snapshot")
+        return self.decode_fixed_delay_stage_snapshot(data)
+
+    def arm_fixed_delay_aec_capture(self, request_id: int) -> bool:
+        payload = struct.pack(
+            "<II",
+            AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_MAGIC,
+            int(request_id) & 0xFFFFFFFF,
+        )
+        ok, _ = self.transfer(
+            AUDIO_PIPELINE_CONTROL.MIC_INPUT_SETTINGS_RES_ID,
+            AUDIO_PIPELINE_CONTROL.CMD_ARM_FIXED_DELAY_AEC_CAPTURE,
+            payload,
+            0,
+        )
+        return ok
+
+    def get_fixed_delay_aec_capture_status(self) -> FixedDelayAecCaptureStatus:
+        ok, data = self.transfer(
+            AUDIO_PIPELINE_CONTROL.MIC_INPUT_SETTINGS_RES_ID,
+            AUDIO_PIPELINE_CONTROL.CMD_GET_FIXED_DELAY_AEC_CAPTURE_STATUS,
+            None,
+            AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_STATUS_LEN,
+        )
+        if not ok or data is None:
+            raise RuntimeError("Failed to read fixed-delay AEC capture status")
+        status = self.decode_fixed_delay_aec_capture_status(data)
+        if status.magic != AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_MAGIC:
+            raise RuntimeError(
+                f"Fixed-delay AEC capture status magic mismatch: 0x{status.magic:08x}"
+            )
+        return status
+
+    def select_fixed_delay_aec_capture_chunk(self, chunk_index: int) -> bool:
+        if not 0 <= chunk_index <= 0xFFFF:
+            raise ValueError("chunk_index must fit into uint16")
+        payload = struct.pack("<HH", int(chunk_index), 0)
+        ok, _ = self.transfer(
+            AUDIO_PIPELINE_CONTROL.MIC_INPUT_SETTINGS_RES_ID,
+            AUDIO_PIPELINE_CONTROL.CMD_SELECT_FIXED_DELAY_AEC_CAPTURE_CHUNK,
+            payload,
+            0,
+        )
+        return ok
+
+    def get_fixed_delay_aec_capture_chunk(self) -> FixedDelayAecCaptureChunk:
+        ok, data = self.transfer(
+            AUDIO_PIPELINE_CONTROL.MIC_INPUT_SETTINGS_RES_ID,
+            AUDIO_PIPELINE_CONTROL.CMD_GET_FIXED_DELAY_AEC_CAPTURE_CHUNK,
+            None,
+            AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_CHUNK_LEN,
+        )
+        if not ok or data is None:
+            raise RuntimeError("Failed to read fixed-delay AEC capture chunk")
+        chunk = self.decode_fixed_delay_aec_capture_chunk(data)
+        if chunk.magic != AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_MAGIC:
+            raise RuntimeError(
+                f"Fixed-delay AEC capture chunk magic mismatch: 0x{chunk.magic:08x}"
+            )
+        if (
+            chunk.valid_bytes
+            > AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_CHUNK_DATA_BYTES
+        ):
+            raise RuntimeError(
+                "Fixed-delay AEC capture chunk valid_bytes exceeds payload size: "
+                f"{chunk.valid_bytes}"
+            )
+        return chunk
+
+    def get_fixed_delay_aec_capture_probe(self) -> FixedDelayAecCaptureProbe:
+        ok, data = self.transfer(
+            AUDIO_PIPELINE_CONTROL.MIC_INPUT_SETTINGS_RES_ID,
+            AUDIO_PIPELINE_CONTROL.CMD_GET_FIXED_DELAY_AEC_CAPTURE_PROBE,
+            None,
+            AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_PROBE_LEN,
+        )
+        if not ok or data is None:
+            raise RuntimeError("Failed to read fixed-delay AEC capture probe")
+        probe = self.decode_fixed_delay_aec_capture_probe(data)
+        if probe.magic != AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_MAGIC:
+            raise RuntimeError(
+                f"Fixed-delay AEC capture probe magic mismatch: 0x{probe.magic:08x}"
+            )
+        return probe
+
+    def read_fixed_delay_aec_capture(self) -> FixedDelayAecCapture:
+        deadline = time.monotonic() + 2.0
+        while True:
+            status = self.get_fixed_delay_aec_capture_status()
+            if (
+                status.state == AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_STATE_DONE
+                and status.frames_captured
+                >= AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_FRAMES
+            ):
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "Fixed-delay AEC capture did not complete before read: "
+                    f"state={status.state} frames_captured={status.frames_captured}"
+                )
+            sleep(0.01)
+        chunk_count = int(status.chunk_count)
+        if chunk_count > AUDIO_PIPELINE_CONTROL.FIXED_DELAY_AEC_CAPTURE_CHUNKS:
+            raise RuntimeError(
+                "Fixed-delay AEC capture chunk_count exceeds expected maximum: "
+                f"{chunk_count}"
+            )
+        chunks: list[FixedDelayAecCaptureChunk] = []
+        data_parts: list[bytes] = []
+        for chunk_index in range(chunk_count):
+            if not self.select_fixed_delay_aec_capture_chunk(chunk_index):
+                raise RuntimeError(
+                    f"Failed to select fixed-delay AEC chunk {chunk_index}"
+                )
+            chunk = self.get_fixed_delay_aec_capture_chunk()
+            if chunk.chunk_index != chunk_index:
+                raise RuntimeError(
+                    "Fixed-delay AEC capture chunk index mismatch: "
+                    f"expected {chunk_index}, got {chunk.chunk_index}"
+                )
+            chunks.append(chunk)
+            data_parts.append(bytes(chunk.data[: chunk.valid_bytes]))
+        return FixedDelayAecCapture(
+            status=status,
+            data=b"".join(data_parts),
+            chunks=tuple(chunks),
+        )
 
     def set_mic_input_settings_partial(
         self,

@@ -108,6 +108,39 @@ def stub_xmos(monkeypatch):
         def get_mic_input_debug_stats(self):
             return "MicInputDebugStats(frame_counter=42, mic_mean_abs=(10, 20, 30, 40))"
 
+        def arm_fixed_delay_aec_capture(self, request_id: int):
+            self.request_id = request_id
+            return True
+
+        def get_fixed_delay_aec_capture_status(self):
+            return type(
+                "FixedDelayAecCaptureStatus",
+                (),
+                {
+                    "magic": 0x41454343,
+                    "capture_id": 9,
+                    "base_frame_counter": 100,
+                    "total_bytes": 4,
+                    "frames_captured": 1,
+                    "chunk_count": 1,
+                    "selected_chunk": 0,
+                    "state": 3,
+                    "reserved": 0,
+                    "__str__": lambda _self: (
+                        "FixedDelayAecCaptureStatus(capture_id=9, state=3)"
+                    ),
+                },
+            )()
+
+        def read_fixed_delay_aec_capture(self):
+            status = self.get_fixed_delay_aec_capture_status()
+            chunk = type("Chunk", (), {})()
+            return type(
+                "FixedDelayAecCapture",
+                (),
+                {"status": status, "data": b"abcd", "chunks": (chunk,)},
+            )()
+
     monkeypatch.setattr(x_cli, "XMOS", FakeXMOS, raising=True)
     monkeypatch.setattr(
         x_cli,
@@ -513,6 +546,36 @@ def test_get_mic_input_debug_stats(capsys):
     rc, out = run(["get-mic-input-debug-stats"], capsys)
     assert rc == 0
     assert "frame_counter=42" in out
+
+
+def test_get_fixed_delay_aec_capture_status_json(capsys):
+    rc, out = run(["get-fixed-delay-aec-capture-status", "--json"], capsys)
+    assert rc == 0
+    payload = json.loads(out)
+    assert payload["magic"] == 0x41454343
+    assert payload["capture_id"] == 9
+    assert payload["state"] == 3
+
+
+def test_fixed_delay_aec_capture_writes_binary_and_prints_json(capsys, tmp_path):
+    output = tmp_path / "capture.bin"
+    rc, out = run(
+        [
+            "fixed-delay-aec-capture",
+            "--request-id",
+            "42",
+            "--output",
+            str(output),
+            "--json",
+        ],
+        capsys,
+    )
+    assert rc == 0
+    assert output.read_bytes() == b"abcd"
+    payload = json.loads(out)
+    assert payload["bytes_read"] == 4
+    assert payload["chunks_read"] == 1
+    assert payload["output"] == str(output)
 
 
 def test_set_mic_output_returns_failure_code(capsys, monkeypatch):
